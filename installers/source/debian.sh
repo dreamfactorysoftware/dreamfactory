@@ -158,8 +158,30 @@ install_nginx () {
 
   # Create nginx site entry
   echo "
-# Default API call rate -> Here is set to 1 per second, and is later defined in the location /api/v2 section
-limit_req_zone \$binary_remote_addr zone=mylimit:10m rate=1r/s;
+# Sign-in and password requests are limited per client address: POST requests to
+# user/session and system/admin/session, POST, PUT and PATCH requests to
+# user/password, system/admin/password, user/profile, system/admin/profile and
+# user/register under the API prefix (/api, or another single path segment set
+# with DF_API_ROUTE_PREFIX; any API version, also through /index.php), and POST
+# requests to /mcp/<service>/login, /aauth/interact and /aauth/grants. No other
+# request is counted. Requests with HTTP Basic credentials, which DreamFactory
+# checks like a sign-in on any API path, count toward the concurrency limit as
+# well. Each client address may send 10 such requests per second, bursts of 20
+# more, and 10 at the same time; change the values here and in the server block
+# below.
+map \"\$request_method \$uri\" \$df_login_client {
+  default \"\";
+  \"~*^POST (/index\.php)?(/[^/]+)?/(v[0-9.]+/)?(user|system/admin)/session(/.*)?\$\" \$binary_remote_addr;
+  \"~*^(POST|PUT|PATCH) (/index\.php)?(/[^/]+)?/(v[0-9.]+/)?(user|system/admin)/(password|profile|register)(/.*)?\$\" \$binary_remote_addr;
+  \"~*^POST (/index\.php)?/mcp/[^/]+/login/?\$\" \$binary_remote_addr;
+  \"~*^POST (/index\.php)?/aauth/(interact|grants)(/.*)?\$\" \$binary_remote_addr;
+}
+map \$http_authorization \$df_login_conn_client {
+  default \$df_login_client;
+  \"~*^basic \" \$binary_remote_addr;
+}
+limit_req_zone \$df_login_client zone=df_login_rate:10m rate=10r/s;
+limit_conn_zone \$df_login_conn_client zone=df_login_conn:10m;
 server {
 
   listen 80 default_server;
@@ -176,6 +198,29 @@ server {
   gzip_buffers 16 8k;
   gzip_http_version 1.1;
   gzip_types text/plain text/css application/json application/javascript text/xml application/xml application/xml+rss text/javascript;
+  # Sign-in request limits (see the map above). Requests over a limit get a 429
+  # JSON error from nginx and never reach PHP; DreamFactory's own failed login
+  # limits (DF_LOGIN_* in .env) apply to the requests that pass. Comment out the
+  # limit_req or limit_conn line to turn that limit off.
+  limit_req zone=df_login_rate burst=20 nodelay;
+  limit_conn df_login_conn 10;
+  limit_req_status 599;
+  limit_conn_status 599;
+  limit_req_log_level warn;
+  limit_conn_log_level warn;
+  error_page 599 = @df_login_limited;
+  # Behind a reverse proxy, load balancer or CDN, uncomment these lines with one
+  # set_real_ip_from line per proxy address or range, and list the same entries in
+  # DF_LOGIN_TRUSTED_PROXIES in .env, so both limits count each client by the
+  # address in X-Forwarded-For. PHP still gets the connecting address.
+  #real_ip_header X-Forwarded-For;
+  #real_ip_recursive on;
+  #set_real_ip_from 10.0.0.5;
+  location @df_login_limited {
+    default_type application/json;
+    add_header Retry-After 1 always;
+    return 429 '{\"error\":{\"code\":429,\"context\":null,\"message\":\"Too many sign-in or password requests from this address. Please wait a moment and try again.\",\"status_code\":429}}';
+  }
   location / {
 
     try_files \$uri \$uri/ /index.php?\$args;
@@ -197,6 +242,10 @@ server {
     include fastcgi_params;
     # PHP settings come from php.ini and conf.d only (no per-directory .user.ini files).
     fastcgi_param PHP_ADMIN_VALUE \"user_ini.filename=\";
+    # The connecting address, also with set_real_ip_from lines; DreamFactory
+    # reads X-Forwarded-For itself (DF_LOGIN_TRUSTED_PROXIES).
+    fastcgi_param REMOTE_ADDR \$realip_remote_addr;
+    fastcgi_param REMOTE_PORT \$realip_remote_port;
   }
   # Other PHP file names are never run or sent as files; like any other route
   # they go to the front controller (e.g. file service paths ending in .php).
@@ -212,18 +261,6 @@ server {
   # Dotfiles (except .well-known) are not served from disk either.
   location ~ /\.(?!well-known/) {
     rewrite ^ /index.php last;
-  }
-  #By default we will limit login calls here using the limit_req_zone set above. The below will allow 1 per second over
-  # 5 seconds (so 5 in 5 seconds)from a single IP  before returning a 429 too many requests. Adjust as needed.
-  location /api/v2/user/session {
-    try_files \$uri \$uri/ /index.php?\$args;
-    limit_req zone=mylimit burst=5 nodelay;
-    limit_req_status 429;
-  }
-  location /api/v2/system/admin/session {
-    try_files \$uri \$uri/ /index.php?\$args;
-    limit_req zone=mylimit burst=5 nodelay;
-    limit_req_status 429;
   }
 }" >/etc/nginx/sites-available/default
 }
