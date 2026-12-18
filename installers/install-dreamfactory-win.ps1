@@ -183,6 +183,8 @@ cgi.force_redirect = 0
 cgi.fix_pathinfo = 1
 fastcgi.impersonate = 1
 fastcgi.logging = 0
+; settings come from this file only (no per-directory .user.ini files)
+user_ini.filename =
 ; runtime
 date.timezone = UTC
 memory_limit = 512M

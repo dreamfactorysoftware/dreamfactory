@@ -18,6 +18,14 @@
     # RewriteCond %{REQUEST_URI} (.+)/$
     # RewriteRule ^ %1 [L,R=301]
 
+    # index.php is the only PHP script that runs. Other PHP files and dotfiles
+    # (except .well-known) are not run or sent from disk; like any other route
+    # those paths go to the front controller.
+    RewriteCond %{REQUEST_FILENAME} \.(php[0-9]*|phtml|phar|pht|phps)$ [NC]
+    RewriteCond %{REQUEST_FILENAME} -f
+    RewriteRule !^index\.php(/|$) index.php [L]
+    RewriteRule ^(?!index\.php/)(.*/)?\.(?!well-known/) index.php [L]
+
     # Handle Front Controller...
     RewriteCond %{REQUEST_FILENAME} !-d
     RewriteCond %{REQUEST_FILENAME} !-f
