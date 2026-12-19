@@ -1680,8 +1680,9 @@ if ! is_phase_done "PHASE_FINAL_VERIFY"; then
   fi
 
   # The web server listens on port 80 on every address, so DreamFactory can reach itself on loopback
-  # (used to mark the calls it makes to itself in the request statistics).
+  # (used to mark the calls it makes to itself in the request statistics, and by scripts that call DreamFactory back).
   set_env_default DF_STATS_INTERNAL_BASE_URL http://127.0.0.1
+  set_env_default DF_SCRIPTING_INTERNAL_BASE_URL http://127.0.0.1
 
   fix_dreamfactory_runtime_permissions
   sudo -u "$CURRENT_USER" bash -c "php artisan cache:clear -q"

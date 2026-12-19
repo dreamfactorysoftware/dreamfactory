@@ -369,41 +369,63 @@ if ((Want 'Iis') -and -not (Done 'Iis')) {
 }
 
 # ---------------------------------------------------------------- Request statistics
+# Nothing in this phase stops the install: a step that fails is logged with what to do by hand, and the phase is
+# marked done.
+function SetEnvDefault($key, $value){
+  # set KEY=VALUE in .env unless the key is already set there (an existing value is kept)
+  $envLines = @(Get-Content "$DfDir\.env")
+  if ($envLines -match "^$key=") { return }
+  if ($envLines -match "^#$key=") {
+    $envLines -replace "^#$key=.*","$key=$value" | Set-Content "$DfDir\.env"
+  } else {
+    Add-Content "$DfDir\.env" "`n$key=$value"
+  }
+  Log "$key=$value"
+}
 if ((Want 'Stats') -and -not (Done 'Stats')) {
   Log '== Request statistics: internal base URL, scheduled rollup, Defender exclusion'
-  if (-not (Test-Path "$DfDir\.env")) { throw "$DfDir\.env not found; run the DreamFactory phase first" }
   $statsDir = "$DfDir\storage\framework\stats"
-  New-Item -ItemType Directory -Force -Path $statsDir,"$DfDir\storage\framework\stats-journal" | Out-Null
+  try {
+    New-Item -ItemType Directory -Force -Path $statsDir,"$DfDir\storage\framework\stats-journal" | Out-Null
+  } catch { Log "WARNING: could not create $statsDir ($($_.Exception.Message)); DreamFactory creates it when it can" }
 
-  # the site is bound on every address, so DreamFactory reaches itself on loopback; keep a value already set
-  $envLines = Get-Content "$DfDir\.env"
-  if (-not ($envLines -match '^DF_STATS_INTERNAL_BASE_URL=')) {
+  if (Test-Path "$DfDir\.env") {
+    # the site is bound on every address, so DreamFactory, its scripts and the MCP daemons reach it on loopback;
+    # values already set are kept
     $internal = "http://127.0.0.1:$SitePort"
-    if ($envLines -match '^#DF_STATS_INTERNAL_BASE_URL=') {
-      $envLines -replace '^#DF_STATS_INTERNAL_BASE_URL=.*',"DF_STATS_INTERNAL_BASE_URL=$internal" | Set-Content "$DfDir\.env"
-    } else {
-      Add-Content "$DfDir\.env" "`nDF_STATS_INTERNAL_BASE_URL=$internal"
+    foreach ($key in 'DF_STATS_INTERNAL_BASE_URL','DF_SCRIPTING_INTERNAL_BASE_URL','MCP_INTERNAL_BASE_URL') {
+      try { SetEnvDefault $key $internal }
+      catch { Log "WARNING: could not set $key in .env ($($_.Exception.Message)); add $key=$internal by hand" }
     }
-    Log "DF_STATS_INTERNAL_BASE_URL=$internal"
+  } else {
+    Log "WARNING: $DfDir\.env not found; run the DreamFactory phase, then -Phase Stats"
   }
 
   if (-not $SkipStatsTask) {
-    # IIS application pool identities cannot run scheduled tasks, so the task runs as LOCAL SERVICE with read access
-    # to the install and write access to the directories PHP writes; files it creates inherit the IIS_IUSRS ACLs
-    $svc = 'NT AUTHORITY\LOCAL SERVICE'
-    & icacls $DfDir /grant "${svc}:(OI)(CI)RX" /Q | Out-Null
-    & icacls $PhpDir /grant "${svc}:(OI)(CI)RX" /Q | Out-Null
-    foreach ($d in 'storage','bootstrap\cache','database') {
-      & icacls "$DfDir\$d" /grant "${svc}:(OI)(CI)M" /T /Q | Out-Null
-    }
     $taskName = 'DreamFactory request statistics'
-    $action = New-ScheduledTaskAction -Execute "$PhpDir\php.exe" -Argument 'artisan df:stats rollup --scheduled' -WorkingDirectory $DfDir
-    $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 15)
-    $principal = New-ScheduledTaskPrincipal -UserId $svc -LogonType ServiceAccount -RunLevel Limited
-    $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
-    Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings `
-      -Description 'Stores and rolls up DreamFactory request statistics (php artisan df:stats rollup).' -Force | Out-Null
-    Log "scheduled task '$taskName' registered (every 15 min as LOCAL SERVICE)"
+    try {
+      # IIS application pool identities cannot run scheduled tasks, so the task runs as LOCAL SERVICE with read
+      # access to the install and write access to the directories PHP writes; files it creates inherit the
+      # IIS_IUSRS ACLs
+      $svc = 'NT AUTHORITY\LOCAL SERVICE'
+      & icacls $DfDir /grant "${svc}:(OI)(CI)RX" /Q | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw "icacls $DfDir exited $LASTEXITCODE" }
+      & icacls $PhpDir /grant "${svc}:(OI)(CI)RX" /Q | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw "icacls $PhpDir exited $LASTEXITCODE" }
+      foreach ($d in 'storage','bootstrap\cache','database') {
+        & icacls "$DfDir\$d" /grant "${svc}:(OI)(CI)M" /T /Q | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "icacls $DfDir\$d exited $LASTEXITCODE" }
+      }
+      $action = New-ScheduledTaskAction -Execute "$PhpDir\php.exe" -Argument 'artisan df:stats rollup --scheduled' -WorkingDirectory $DfDir
+      $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 15)
+      $principal = New-ScheduledTaskPrincipal -UserId $svc -LogonType ServiceAccount -RunLevel Limited
+      $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
+      Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings `
+        -Description 'Stores and rolls up DreamFactory request statistics (php artisan df:stats rollup).' -Force | Out-Null
+      Log "scheduled task '$taskName' registered (every 15 min as LOCAL SERVICE)"
+    } catch {
+      Log "WARNING: scheduled task '$taskName' not registered ($($_.Exception.Message)). Statistics are still stored by the loopback tick and administrator reads; to add the task later, run this script with -Phase Stats after removing $State\Stats.done, or schedule ""$PhpDir\php.exe artisan df:stats rollup --scheduled"" (in $DfDir) every 15 minutes."
+    }
   } else {
     Log 'scheduled task skipped (-SkipStatsTask); statistics are stored by the loopback tick and administrator reads'
   }
@@ -450,7 +472,8 @@ if (Want 'Verify') {
     Log "PUT verb through IIS -> $code"
     if ($code -eq 405) { throw 'IIS blocked PUT (405): request filtering / handler verbs not applied' }
   }
-  $st = Get-ScheduledTask -TaskName 'DreamFactory request statistics' -ErrorAction SilentlyContinue
+  $st = $null
+  try { $st = Get-ScheduledTask -TaskName 'DreamFactory request statistics' -ErrorAction SilentlyContinue } catch { }
   Log "request statistics task: $(if ($st) { $st.State } else { 'not registered' })"
   Log 'VERIFY OK'
 }
