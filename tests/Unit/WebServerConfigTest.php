@@ -12,6 +12,8 @@ use SimpleXMLElement;
  * .well-known) are handed to the front controller.
  * PHP-FPM behind the shipped nginx configs and installers takes its settings
  * from php.ini and conf.d only, not from per-directory .user.ini files.
+ * The installers' and sample nginx configs limit sign-in and password requests,
+ * and the requests with HTTP Basic credentials in progress, per client address.
  */
 class WebServerConfigTest extends TestCase
 {
@@ -259,5 +261,120 @@ class WebServerConfigTest extends TestCase
         $this->assertSame('', $ini['user_ini.filename']);
 
         $this->assertMatchesRegularExpression('/^user_ini\.filename =$/m', self::repoFile('installers/install-dreamfactory-win.ps1'));
+    }
+
+    /** nginx configs with the sign-in request limits: [files that together make up the http and server config] */
+    public static function loginLimitConfigs(): array
+    {
+        return [
+            'ubuntu installer' => [['installers/source/ubuntu.sh']],
+            'debian installer' => [['installers/source/debian.sh']],
+            'centos installer' => [['installers/source/centos.sh']],
+            'fedora installer' => [['installers/source/fedora.sh']],
+            'sample' => [['server/config/nginx/etc/nginx/conf.d/dreamfactory.http.conf', 'server/config/nginx/etc/nginx/df-locations.conf']],
+        ];
+    }
+
+    /** nginx config text as nginx reads it (installers write it from a double-quoted bash string). */
+    private static function nginxConfig(array $files): string
+    {
+        $config = implode("\n", array_map(fn ($f) => self::repoFile($f), $files));
+
+        return preg_replace('/\$\{\w+\}/', 'VAR', str_replace(['\\"', '\\$'], ['"', '$'], $config));
+    }
+
+    /** [method, URI as nginx normalizes it ($uri), counted by the sign-in request limits] */
+    public static function loginRequests(): array
+    {
+        return [
+            'user sign-in' => ['POST', '/api/v2/user/session', true],
+            'admin sign-in' => ['POST', '/api/v2/system/admin/session', true],
+            'user password' => ['POST', '/api/v2/user/password', true],
+            'admin password' => ['POST', '/api/v2/system/admin/password', true],
+            'user password with PUT' => ['PUT', '/api/v2/user/password', true],
+            'admin password with PATCH' => ['PATCH', '/api/v2/system/admin/password', true],
+            'registration' => ['POST', '/api/v2/user/register', true],
+            'registration with PUT' => ['PUT', '/api/v2/user/register', true],
+            'profile change' => ['POST', '/api/v2/user/profile', true],
+            'admin profile change with PUT' => ['PUT', '/api/v2/system/admin/profile', true],
+            'other API prefix' => ['POST', '/rest/v2/user/session', true],
+            'empty API prefix' => ['POST', '/v2/system/admin/session', true],
+            'trailing slash' => ['POST', '/api/v2/user/session/', true],
+            'no API version' => ['POST', '/api/user/session', true],
+            'other API version' => ['POST', '/api/v2.0/system/admin/session', true],
+            'front controller path' => ['POST', '/index.php/api/v2/user/session', true],
+            'service name in upper case' => ['POST', '/api/v2/USER/session', true],
+            'MCP sign-in form' => ['POST', '/mcp/my_mcp/login', true],
+            'AAuth sign-in page' => ['POST', '/aauth/interact', true],
+            'AAuth grants page' => ['POST', '/aauth/grants', true],
+            'session check' => ['GET', '/api/v2/user/session', false],
+            'token refresh' => ['PUT', '/api/v2/system/admin/session', false],
+            'session with PATCH' => ['PATCH', '/api/v2/user/session', false],
+            'sign-out' => ['DELETE', '/api/v2/user/session', false],
+            'password page' => ['GET', '/api/v2/user/password', false],
+            'profile read' => ['GET', '/api/v2/user/profile', false],
+            'other API' => ['POST', '/api/v2/system/environment', false],
+            'table named session' => ['POST', '/api/v2/db/_table/session', false],
+            'similar resource name' => ['POST', '/api/v2/user/sessions', false],
+            'file path ending in user/session' => ['POST', '/api/v2/files/user/session', false],
+            'file path ending in user/password' => ['PUT', '/api/v2/files/user/password', false],
+            'file path without API version' => ['POST', '/api/files/user/session', false],
+            'MCP request' => ['POST', '/mcp/my_mcp', false],
+            'MCP token' => ['POST', '/mcp/my_mcp/token', false],
+            'AAuth token' => ['POST', '/aauth/token', false],
+        ];
+    }
+
+    #[DataProvider('loginLimitConfigs')]
+    public function test_nginx_configs_limit_sign_in_requests(array $files): void
+    {
+        $config = self::nginxConfig($files);
+
+        $this->assertSame(1, preg_match('/^\s*map "\$request_method \$uri" \$df_login_client \{\n(.*?)\n\s*\}/ms', $config, $map));
+        $this->assertSame(1, preg_match('/^\s*default "";$/m', $map[1]));
+        preg_match_all('/^\s*"~\*(.+)" \$binary_remote_addr;$/m', $map[1], $patterns);
+        $this->assertCount(4, $patterns[1]);
+        foreach (self::loginRequests() as $name => [$method, $uri, $counted]) {
+            $matches = array_filter($patterns[1], fn ($p) => 1 === preg_match(self::regex($p, true), "$method $uri"));
+            $this->assertSame($counted, [] !== $matches, $name);
+        }
+
+        // Requests with HTTP Basic credentials count toward the concurrency limit on any path, not toward the rate.
+        $this->assertSame(1, preg_match('/^\s*map \$http_authorization \$df_login_conn_client \{\n(.*?)\n\s*\}/ms', $config, $basic));
+        $this->assertMatchesRegularExpression('/^\s*default \$df_login_client;$/m', $basic[1]);
+        $this->assertSame(1, preg_match_all('/^\s*"~\*(.+)" \$binary_remote_addr;$/m', $basic[1], $basicPatterns));
+        foreach (['Basic bG9hZDpwdw==' => true, 'basic bG9hZDpwdw==' => true, 'Bearer eyJ0eXAi' => false, 'Basicx' => false] as $header => $counted) {
+            $this->assertSame($counted, 1 === preg_match(self::regex($basicPatterns[1][0], true), $header), $header);
+        }
+        $this->assertMatchesRegularExpression('/^\s*limit_req_zone\s+\$df_login_client zone=df_login_rate:10m rate=10r\/s;$/m', $config);
+        $this->assertMatchesRegularExpression('/^\s*limit_conn_zone\s+\$df_login_conn_client zone=df_login_conn:10m;$/m', $config);
+        $this->assertMatchesRegularExpression('/^\s*limit_req zone=df_login_rate burst=20 nodelay;$/m', $config);
+        $this->assertMatchesRegularExpression('/^\s*limit_conn df_login_conn 10;$/m', $config);
+        $this->assertStringNotContainsString('mylimit', $config);
+
+        // Requests over a limit are answered by the named location with 429; the 599 status is only used
+        // inside nginx, so 429 responses from DreamFactory itself pass through unchanged.
+        $this->assertMatchesRegularExpression('/^\s*limit_req_status 599;$/m', $config);
+        $this->assertMatchesRegularExpression('/^\s*limit_conn_status 599;$/m', $config);
+        $this->assertMatchesRegularExpression('/^\s*error_page 599 = @df_login_limited;$/m', $config);
+        $this->assertSame(1, preg_match('/location @df_login_limited \{\n(.*?)\n\s*\}/s', $config, $limited));
+        $this->assertStringContainsString('default_type application/json;', $limited[1]);
+        $this->assertMatchesRegularExpression('/add_header Retry-After [1-9][0-9]* always;/', $limited[1]);
+        $this->assertSame(1, preg_match("/return 429 '([^']+)';/", $limited[1], $body));
+        $error = json_decode($body[1], true, 512, JSON_THROW_ON_ERROR)['error'];
+        $this->assertSame(429, $error['code']);
+        $this->assertSame(429, $error['status_code']);
+        $this->assertStringStartsWith('Too many sign-in or password requests', $error['message']);
+
+        // PHP gets the connecting address whatever set_real_ip_from lines are added.
+        preg_match_all('/location\s[^{]*\{(?:[^{}]*)\}/', $config, $locations);
+        $php = array_filter($locations[0], fn ($l) => str_contains($l, 'fastcgi_pass '));
+        $this->assertNotEmpty($php);
+        foreach ($php as $location) {
+            $this->assertStringContainsString('fastcgi_param REMOTE_ADDR $realip_remote_addr;', $location);
+            $this->assertStringContainsString('fastcgi_param REMOTE_PORT $realip_remote_port;', $location);
+            $this->assertGreaterThan(strpos($location, 'include fastcgi_params;'), strpos($location, 'fastcgi_param REMOTE_ADDR'));
+        }
+        $this->assertDoesNotMatchRegularExpression('/^\s*set_real_ip_from/m', $config);
     }
 }
