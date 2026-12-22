@@ -4,7 +4,9 @@ On Ubuntu systems, copy the files from `config/external/apache/etc/apache2/sites
 Once there you can enable them and enable as follows:
 
 ### Enable
+The sites carry the rewrite rules of `public/.htaccess` (`AllowOverride None`), so `mod_rewrite` must be enabled:
 ```
+$ sudo a2enmod rewrite
 $ sudo a2ensite dsp.local ssl-dsp.local && sudo service apache2 restart
 ```
 

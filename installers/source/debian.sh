@@ -110,6 +110,13 @@ install_apache () {
         Require all granted
         RewriteEngine on
         RewriteBase /
+        # index.php is the only PHP script that runs. Other PHP files and
+        # dotfiles (except .well-known) are not run or sent from disk; like any
+        # other route those paths go to the front controller.
+        RewriteCond %{REQUEST_FILENAME} \.(php[0-9]*|phtml|phar|pht|phps)\$ [NC]
+        RewriteCond %{REQUEST_FILENAME} -f
+        RewriteRule !^index\.php(/|\$) /index.php [L]
+        RewriteRule ^(?!index\.php/)(.*/)?\.(?!well-known/) /index.php [L]
         RewriteCond %{REQUEST_FILENAME} !-f
         RewriteCond %{REQUEST_FILENAME} !-d
         RewriteRule ^.*$ /index.php [L]
@@ -143,7 +150,11 @@ install_nginx () {
     exit 1
   fi
   # Change php fpm configuration file
-  sed -i 's/\;cgi\.fix\_pathinfo\=1/cgi\.fix\_pathinfo\=0/' "$(php -i | sed -n '/^Loaded Configuration File => /{s:^.*> ::;p;}' | sed 's/cli/fpm/')"
+  FPM_PHP_INI="$(php -i | sed -n '/^Loaded Configuration File => /{s:^.*> ::;p;}' | sed 's/cli/fpm/')"
+  sed -i 's/\;cgi\.fix\_pathinfo\=1/cgi\.fix\_pathinfo\=0/' "$FPM_PHP_INI"
+  # PHP-FPM reads settings from php.ini and conf.d only, not from per-directory .user.ini files
+  sed -i 's/^;user_ini\.filename =$/user_ini.filename =/' "$FPM_PHP_INI"
+  grep -q '^user_ini\.filename' "$FPM_PHP_INI" || echo 'user_ini.filename =' >>"$FPM_PHP_INI"
 
   # Create nginx site entry
   echo "
@@ -177,20 +188,30 @@ server {
 
     root /usr/share/nginx/html;
   }
-  location ~ \.php$ {
-
-    try_files  \$uri rewrite ^ /index.php?\$query_string;
-    fastcgi_split_path_info ^(.+\.php)(/.+)$;
+  # index.php is the front controller and the only script passed to PHP-FPM.
+  location ~ ^/index\.php(/|\$) {
+    fastcgi_split_path_info ^(/index\.php)(/.*)\$;
     fastcgi_pass unix:/var/run/php/${PHP_VERSION}-fpm.sock;
     fastcgi_index index.php;
     fastcgi_param SCRIPT_FILENAME \$document_root\$fastcgi_script_name;
     include fastcgi_params;
+    # PHP settings come from php.ini and conf.d only (no per-directory .user.ini files).
+    fastcgi_param PHP_ADMIN_VALUE \"user_ini.filename=\";
+  }
+  # Other PHP file names are never run or sent as files; like any other route
+  # they go to the front controller (e.g. file service paths ending in .php).
+  location ~* \.(php\d*|phtml|phar|pht|phps)\$ {
+    rewrite ^ /index.php last;
   }
   location ~ /\.ht {
     deny all;
   }
   location ~ /web.config {
     deny all;
+  }
+  # Dotfiles (except .well-known) are not served from disk either.
+  location ~ /\.(?!well-known/) {
+    rewrite ^ /index.php last;
   }
   #By default we will limit login calls here using the limit_req_zone set above. The below will allow 1 per second over
   # 5 seconds (so 5 in 5 seconds)from a single IP  before returning a 429 too many requests. Adjust as needed.
