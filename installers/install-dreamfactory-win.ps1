@@ -4,7 +4,8 @@
   Mirrors the "Installing DreamFactory on Windows Server" guide, chapter by chapter, with
   every step verified and idempotent so it can be re-run or run one phase at a time.
   Phases: Prep, Php, SqlServer (ODBC Driver 17 + 18 and the sqlsrv/pdo_sqlsrv extensions;
-  -SkipSqlServer leaves them out), Composer, DreamFactory, Iis, Verify.
+  -SkipSqlServer leaves them out), Composer, DreamFactory, Iis, Stats (request statistics: internal
+  base URL, scheduled rollup task, Defender exclusion), Verify.
 
 .NOTES
   Run elevated (SSM Run Command runs as SYSTEM, which is fine).
@@ -13,7 +14,7 @@
 #>
 [CmdletBinding()]
 param(
-  [ValidateSet('All','Prep','Php','SqlServer','Composer','DreamFactory','Iis','Verify')]
+  [ValidateSet('All','Prep','Php','SqlServer','Composer','DreamFactory','Iis','Stats','Verify')]
   [string]$Phase = 'All',
 
   # PHP (DreamFactory 7.7 requires PHP ^8.3; NTS x64 build, VS16 => VC++ 2015-2022 x64 runtime)
@@ -45,7 +46,12 @@ param(
   # IIS
   [string]$SiteName = 'dreamfactory',
   [int]$SitePort = 80,
-  [switch]$SkipIeEsc
+  [switch]$SkipIeEsc,
+
+  # Request statistics: a scheduled task stores and rolls up the recorded requests every 15 minutes (IIS php-cgi
+  # cannot do that work after the response is sent); Defender exclusion for the statistics buffer directory
+  [switch]$SkipStatsTask,
+  [switch]$SkipDefenderExclusion
 )
 
 $ErrorActionPreference = 'Stop'
@@ -364,6 +370,80 @@ if ((Want 'Iis') -and -not (Done 'Iis')) {
   MarkDone 'Iis'
 }
 
+# ---------------------------------------------------------------- Request statistics
+# Nothing in this phase stops the install: a step that fails is logged with what to do by hand, and the phase is
+# marked done.
+function SetEnvDefault($key, $value){
+  # set KEY=VALUE in .env unless the key is already set there (an existing value is kept)
+  $envLines = @(Get-Content "$DfDir\.env")
+  if ($envLines -match "^$key=") { return }
+  if ($envLines -match "^#$key=") {
+    $envLines -replace "^#$key=.*","$key=$value" | Set-Content "$DfDir\.env"
+  } else {
+    Add-Content "$DfDir\.env" "`n$key=$value"
+  }
+  Log "$key=$value"
+}
+if ((Want 'Stats') -and -not (Done 'Stats')) {
+  Log '== Request statistics: internal base URL, scheduled rollup, Defender exclusion'
+  $statsDir = "$DfDir\storage\framework\stats"
+  try {
+    New-Item -ItemType Directory -Force -Path $statsDir,"$DfDir\storage\framework\stats-journal" | Out-Null
+  } catch { Log "WARNING: could not create $statsDir ($($_.Exception.Message)); DreamFactory creates it when it can" }
+
+  if (Test-Path "$DfDir\.env") {
+    # the site is bound on every address, so DreamFactory, its scripts and the MCP daemons reach it on loopback;
+    # values already set are kept
+    $internal = "http://127.0.0.1:$SitePort"
+    foreach ($key in 'DF_STATS_INTERNAL_BASE_URL','DF_SCRIPTING_INTERNAL_BASE_URL','MCP_INTERNAL_BASE_URL') {
+      try { SetEnvDefault $key $internal }
+      catch { Log "WARNING: could not set $key in .env ($($_.Exception.Message)); add $key=$internal by hand" }
+    }
+  } else {
+    Log "WARNING: $DfDir\.env not found; run the DreamFactory phase, then -Phase Stats"
+  }
+
+  if (-not $SkipStatsTask) {
+    $taskName = 'DreamFactory request statistics'
+    try {
+      # IIS application pool identities cannot run scheduled tasks, so the task runs as LOCAL SERVICE with read
+      # access to the install and write access to the directories PHP writes; files it creates inherit the
+      # IIS_IUSRS ACLs
+      $svc = 'NT AUTHORITY\LOCAL SERVICE'
+      & icacls $DfDir /grant "${svc}:(OI)(CI)RX" /Q | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw "icacls $DfDir exited $LASTEXITCODE" }
+      & icacls $PhpDir /grant "${svc}:(OI)(CI)RX" /Q | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw "icacls $PhpDir exited $LASTEXITCODE" }
+      foreach ($d in 'storage','bootstrap\cache','database') {
+        & icacls "$DfDir\$d" /grant "${svc}:(OI)(CI)M" /T /Q | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "icacls $DfDir\$d exited $LASTEXITCODE" }
+      }
+      $action = New-ScheduledTaskAction -Execute "$PhpDir\php.exe" -Argument 'artisan df:stats rollup --scheduled' -WorkingDirectory $DfDir
+      $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 15)
+      $principal = New-ScheduledTaskPrincipal -UserId $svc -LogonType ServiceAccount -RunLevel Limited
+      $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
+      Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings `
+        -Description 'Stores and rolls up DreamFactory request statistics (php artisan df:stats rollup).' -Force | Out-Null
+      Log "scheduled task '$taskName' registered (every 15 min as LOCAL SERVICE)"
+    } catch {
+      Log "WARNING: scheduled task '$taskName' not registered ($($_.Exception.Message)). Statistics are still stored by the loopback tick and administrator reads; to add the task later, run this script with -Phase Stats after removing $State\Stats.done, or schedule ""$PhpDir\php.exe artisan df:stats rollup --scheduled"" (in $DfDir) every 15 minutes."
+    }
+  } else {
+    Log 'scheduled task skipped (-SkipStatsTask); statistics are stored by the loopback tick and administrator reads'
+  }
+
+  if ($SkipDefenderExclusion) {
+    Log 'Defender exclusion skipped (-SkipDefenderExclusion)'
+  } elseif (Get-Command Add-MpPreference -ErrorAction SilentlyContinue) {
+    # every request appends to a small file in this directory; without the exclusion each close is scanned
+    try { Add-MpPreference -ExclusionPath $statsDir; Log "Defender exclusion added: $statsDir" }
+    catch { Log "Defender exclusion not added ($($_.Exception.Message)); add $statsDir to the exclusions manually" }
+  } else {
+    Log 'Microsoft Defender cmdlets not present; no exclusion added'
+  }
+  MarkDone 'Stats'
+}
+
 # ---------------------------------------------------------------- Verify
 if (Want 'Verify') {
   Log '== Verify'
@@ -394,5 +474,8 @@ if (Want 'Verify') {
     Log "PUT verb through IIS -> $code"
     if ($code -eq 405) { throw 'IIS blocked PUT (405): request filtering / handler verbs not applied' }
   }
+  $st = $null
+  try { $st = Get-ScheduledTask -TaskName 'DreamFactory request statistics' -ErrorAction SilentlyContinue } catch { }
+  Log "request statistics task: $(if ($st) { $st.State } else { 'not registered' })"
   Log 'VERIFY OK'
 }

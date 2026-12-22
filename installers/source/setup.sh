@@ -462,6 +462,18 @@ install_composer_files_if_available() {
   echo_with_color green "Commercial composer files installed from ${selected_path}.\n" >&5
 }
 
+## Set KEY=VALUE in /opt/dreamfactory/.env unless the key is already set there.
+set_env_default () {
+  local key="$1" value="$2" file=/opt/dreamfactory/.env
+  [[ -f "$file" ]] || return 0
+  grep -q "^${key}=" "$file" && return 0
+  if grep -q "^#${key}=" "$file"; then
+    sed -i "s|^#${key}=.*|${key}=${value}|" "$file"
+  else
+    printf '\n%s=%s\n' "$key" "$value" >>"$file"
+  fi
+}
+
 fix_dreamfactory_runtime_permissions() {
   if [[ ! -d /opt/dreamfactory ]]; then
     return 0
@@ -1667,6 +1679,11 @@ if ! is_phase_done "PHASE_FINAL_VERIFY"; then
     sed -i "s|^DF_PYTHON_PATH=$|DF_PYTHON_PATH=$PYTHON_BIN_PATH|" .env
   fi
 
+  # The web server listens on port 80 on every address, so DreamFactory can reach itself on loopback
+  # (used to mark the calls it makes to itself in the request statistics, and by scripts that call DreamFactory back).
+  set_env_default DF_STATS_INTERNAL_BASE_URL http://127.0.0.1
+  set_env_default DF_SCRIPTING_INTERNAL_BASE_URL http://127.0.0.1
+
   fix_dreamfactory_runtime_permissions
   sudo -u "$CURRENT_USER" bash -c "php artisan cache:clear -q"
 
@@ -1746,6 +1763,8 @@ if ! is_phase_done "PHASE_FINAL_VERIFY"; then
     echo_with_color blue "Setting up MCP daemon (build + systemd service)...\n" >&5
     if setup_mcp_daemon_service; then
       echo_with_color green "MCP daemon installed and started (df-mcp.service on 127.0.0.1:8006).\n" >&5
+      # the daemon runs on this host: let it call DreamFactory back on loopback
+      set_env_default MCP_INTERNAL_BASE_URL http://127.0.0.1
     else
       echo_with_color red "MCP daemon setup failed; DreamFactory is installed but MCP is not running.\n" >&5
     fi
