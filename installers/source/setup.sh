@@ -520,6 +520,34 @@ fix_dreamfactory_runtime_permissions() {
   fi
 }
 
+## Request statistics roll-up every five minutes from cron, as the owner of storage/ (the web server's user), so
+## closed days are stored and reports are sent also while no requests come in. Not with df-scheduler, whose
+## schedule:run entry already starts the same roll-up, and only where /etc/cron.d exists.
+setup_stats_cron () {
+  local cron_file=/etc/cron.d/df-stats
+  local owner
+  if [[ -f /opt/dreamfactory/vendor/dreamfactory/df-scheduler/composer.json ]]; then
+    rm -f "$cron_file" 2>/dev/null || true
+    return 0
+  fi
+  if [[ ! -d /etc/cron.d ]]; then
+    echo_with_color blue "    No /etc/cron.d: request statistics are stored while requests come in.\n" >&5
+    return 0
+  fi
+  owner="$(stat -c %U /opt/dreamfactory/storage 2>/dev/null || true)"
+  if [[ -z $owner || $owner == root || $owner == UNKNOWN ]]; then
+    return 0
+  fi
+  if printf '%s\n' \
+      '# Request statistics roll-up (written by the DreamFactory installer when df-scheduler is not installed)' \
+      'SHELL=/bin/sh' \
+      'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' \
+      "*/5 * * * * ${owner} cd /opt/dreamfactory && php artisan df:stats rollup --scheduled >/dev/null 2>&1" \
+      >"$cron_file" && chmod 0644 "$cron_file"; then
+    echo_with_color blue "    Request statistics roll-up every five minutes as '${owner}' (${cron_file})\n" >&5
+  fi
+}
+
 ## Build the MCP daemon and install it as a persistent systemd service.
 ## The bundled fire-and-forget `start-daemon.sh &` died with the installer shell, left no
 ## logs, and never survived a reboot. Node 20 must already be on PATH (install_node).
@@ -879,6 +907,7 @@ wait_for_package_manager_locks
 if selected_option 9; then
   echo_with_color green "Upgrading DreamFactory selected.\n" >&5
   run_process "   Upgrading DreamFactory" upgrade_dreamfactory
+  setup_stats_cron
   echo_with_color green "\nFinished Upgrading DreamFactory." >&5
 
   exit 0
@@ -1769,6 +1798,8 @@ if ! is_phase_done "PHASE_FINAL_VERIFY"; then
       echo_with_color red "MCP daemon setup failed; DreamFactory is installed but MCP is not running.\n" >&5
     fi
   fi
+
+  setup_stats_cron
 
   echo_with_color green "Installation finished! DreamFactory has been installed in /opt/dreamfactory "
 
