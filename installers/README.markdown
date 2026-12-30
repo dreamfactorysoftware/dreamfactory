@@ -101,6 +101,10 @@ Neglecting to provide this key will cause the upgrade process to fail, so please
 
 After finishing the installation process you can access to DreamFactory by typing your IP address or localhost in the browser. You should be directed to the login page of the admin application.
 
+### Request Statistics Roll-up
+
+When `/etc/cron.d` exists and df-scheduler is not installed, the installer (and the upgrade option) writes `/etc/cron.d/df-stats`, which runs `php artisan df:stats rollup --scheduled` every five minutes as the owner of `/opt/dreamfactory/storage` (the web server's user). Closed days are then stored and reports sent also while no requests come in. With df-scheduler, its `schedule:run` entry starts the same roll-up and the file is not written.
+
 ### Enabling Simba Trino ODBC
 
 Selecting the Simba Trino ODBC option (when prompted during installation) will result in the installation of the Simba Trino ODBC driver. Due to licensing restrictions, we are unable to include these files with the installer. You must obtain the Simba Trino ODBC driver and license file from your vendor (e.g., [insightsoftware](https://insightsoftware.com/drivers/trino-odbc-jdbc/)).
