@@ -6,6 +6,7 @@ use DreamFactory\Core\Enums\Verbs;
 use DreamFactory\Core\Models\User;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
 
 class SplashController extends Controller
 {
@@ -26,42 +27,25 @@ class SplashController extends Controller
     public function createFirstUser(Request $request)
     {
         if (! User::adminExists()) {
-            $method = $request->method();
-            $version = config('app.version');
-            $data = [
-                'username_placeholder' => 'Username (Optional, defaults to email address)',
-                'email_placeholder' => 'Email Address (Required for login)',
-                'version' => $version,
-            ];
-            $loginAttribute = strtolower(config('df.login_attribute', 'email'));
-            if ($loginAttribute === 'username') {
-                $data['username_placeholder'] = 'Username (Required for login)';
-                $data['email_placeholder'] = 'Email Address';
+            $typed = [];
+            if ($request->method() === Verbs::POST) {
+                $typed = $request->only(['first_name', 'last_name', 'email', 'phone', 'username', 'name']);
+            } elseif (\Cache::get('setup_db', false)) {
+                return redirect()->to('/setup_db');
             }
+            $page = view('firstUser', [
+                'typed' => $typed,
+                'usernameLogin' => strtolower(config('df.login_attribute', 'email')) === 'username',
+            ]);
 
-            if ($method === Verbs::GET) {
-                $data = array_merge([
-                    'email' => '',
-                    'name' => '',
-                    'first_name' => '',
-                    'last_name' => '',
-                    'username' => '',
-                    'errors' => [],
-                    'phone' => '',
-                ], $data);
-
-                return view('firstUser', $data);
-            } elseif ($method === Verbs::POST) {
+            if ($request->method() === Verbs::GET) {
+                return $page;
+            } elseif ($request->method() === Verbs::POST) {
                 try {
-                    $data = array_merge($request->only([
-                        'email', 'name', 'first_name', 'last_name',
-                        'username', 'phone', 'password', 'password_confirmation',
-                    ]), $data);
-                    $user = User::createFirstAdmin($data);
-
-                    if (! $user) {
-                        return view('firstUser', $data);
-                    }
+                    // An account always has a display name; the form does not insist on one.
+                    $typed['name'] = $request->input('name')
+                        ?: trim($request->input('first_name').' '.$request->input('last_name'));
+                    User::createFirstAdmin($typed + $request->only(['password', 'password_confirmation']));
 
                     // Clear all caches
                     \Cache::flush();
@@ -69,11 +53,12 @@ class SplashController extends Controller
                     \Artisan::call('route:clear');
 
                     return redirect()->to('/');
+                } catch (ValidationException $e) {
+                    return $page->withErrors($e->errors());
                 } catch (\Exception $e) {
                     \Log::error('Error creating first admin: '.$e->getMessage());
-                    $data['errors'] = [$e->getMessage()];
 
-                    return view('firstUser', $data);
+                    return $page->withErrors(['account' => $e->getMessage()]);
                 }
             }
         }
@@ -93,48 +78,41 @@ class SplashController extends Controller
             $method = $request->method();
 
             if ($method === Verbs::GET) {
-                return view('setup', [
-                    'version' => config('app.version'),
-                ]);
+                return view('setup', ['running' => \Cache::has('setup_db_running')]);
             } elseif ($method === Verbs::POST) {
+                // One request does the work. Should it end without a word, another one may start after ten minutes.
+                if (! \Cache::add('setup_db_running', true, 600)) {
+                    return view('setup', ['running' => true]);
+                }
+
                 try {
-                    if (\Cache::pull('setup_db', false)) {
-                        if (! file_exists(base_path('.env'))) {
-                            copy(base_path('.env-dist'), base_path('.env'));
-                        }
-
-                        if (empty(env('APP_KEY'))) {
-                            \Artisan::call('key:generate');
-                        }
-
-                        \Artisan::call('migrate', ['--force' => true]);
-                        \Artisan::call('db:seed', ['--force' => true]);
-
-                        if ($request->ajax()) {
-                            return json_encode(['success' => true, 'redirect_path' => '/setup']);
-                        } else {
-                            return redirect()->to('/setup');
-                        }
-                    } else {
-                        if ($request->ajax()) {
-                            return json_encode([
-                                'success' => false,
-                                'message' => 'Setup not required. System is already setup',
-                            ]);
-                        }
+                    if (! file_exists(base_path('.env'))) {
+                        copy(base_path('.env-dist'), base_path('.env'));
                     }
-                } catch (\Exception $e) {
+
+                    if (empty(env('APP_KEY'))) {
+                        \Artisan::call('key:generate');
+                    }
+
+                    \Artisan::call('migrate', ['--force' => true]);
+                    \Artisan::call('db:seed', ['--force' => true]);
+
+                    // Until here every visit leads to the setup, also when some of the tables exist by now.
+                    \Cache::forget('setup_db');
+
+                    if ($request->ajax()) {
+                        return json_encode(['success' => true, 'redirect_path' => '/setup']);
+                    } else {
+                        return redirect()->to('/setup');
+                    }
+                } catch (\Throwable $e) {
                     if ($request->ajax()) {
                         return json_encode(['success' => false, 'message' => $e->getMessage()]);
                     } else {
-                        return view(
-                            'errors.generic',
-                            [
-                                'error' => $e->getMessage(),
-                                'version' => config('app.version'),
-                            ]
-                        );
+                        return view('setup', ['error' => $e->getMessage()]);
                     }
+                } finally {
+                    \Cache::forget('setup_db_running');
                 }
             }
         }

@@ -1,0 +1,331 @@
+/* The setup and error pages. Values are those of the admin interface (src/styles/_tokens.scss there). */
+@font-face {
+  font-family: 'Figtree';
+  font-weight: 300 900;
+  font-display: swap;
+  src: url('../fonts/Figtree/figtree-1.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-weight: 100 800;
+  font-display: swap;
+  src: url('../fonts/JetBrainsMono/jetbrains-mono-1.woff2') format('woff2');
+}
+
+:root {
+  color-scheme: light dark;
+  --df-text: #141414;
+  --df-text-2: #5c5c59;
+  --df-bg: #f0f0ef;
+  --df-field: #ffffff;
+  --df-surface-2: #e9e9e7;
+  --df-border-strong: #898984;
+  --df-accent-hover: #34342f;
+  --df-accent-contrast: #ffffff;
+  --df-danger: #bf380a;
+  --df-font: 'Figtree', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --df-font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  --df-type-label: 500 1.2rem/1.6rem var(--df-font-mono);
+  --df-type-small: 400 1.3rem/1.6rem var(--df-font);
+  --df-type-code: 400 1.3rem/2rem var(--df-font-mono);
+  --df-type-body: 400 1.5rem/2rem var(--df-font);
+  --df-type-field: var(--df-type-body);
+  --df-type-page: 400 3.2rem/4rem var(--df-font);
+  --df-control: 36px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --df-text: #ffffff;
+    --df-text-2: #a9a9a4;
+    --df-bg: #141414;
+    --df-field: #1a1a18;
+    --df-surface-2: #262624;
+    --df-border-strong: #6e6e69;
+    --df-accent-hover: #d4d4d0;
+    --df-accent-contrast: #141414;
+    --df-danger: #ff7a4a;
+  }
+}
+@media (pointer: coarse), (max-width: 599.98px) {
+  :root {
+    --df-type-field: 400 1.6rem/2rem var(--df-font);
+    --df-control: 44px;
+  }
+}
+@media (max-width: 599.98px) {
+  :root {
+    --df-type-page: 400 2.8rem/3.6rem var(--df-font);
+  }
+}
+
+html {
+  height: 100%;
+  font-size: 62.5%;
+}
+body {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  min-height: 100%;
+  margin: 0;
+  background: linear-gradient(to right, #141414 50%, var(--df-bg) 50%);
+  color: var(--df-text);
+  font: var(--df-type-body);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+[hidden] {
+  display: none !important;
+}
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---- the black half: the same in light and dark ---- */
+.panel {
+  position: sticky;
+  top: 0;
+  display: grid;
+  grid-template-rows: auto 1fr;
+  box-sizing: border-box;
+  height: 100vh;
+  padding: 40px;
+  background: #141414;
+  color: #fff;
+}
+.panel img {
+  display: block;
+}
+.steps {
+  align-self: center;
+  justify-self: center;
+  width: min(100%, 560px);
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid #34342f;
+  color: #8f8f8a;
+  font-size: clamp(34px, min(4.4vw, 7.6vh), 72px);
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+  list-style: none;
+}
+.steps li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.3em 0 0.34em;
+  border-bottom: 1px solid #34342f;
+}
+.steps .done,
+.steps [aria-current] {
+  color: #fff;
+}
+/* A network port with two lamps. */
+.lamp {
+  position: relative;
+  flex: none;
+  width: 20px;
+  height: 6px;
+  background: linear-gradient(to right, var(--lit, #34342f) 9px, transparent 9px 11px, #34342f 11px);
+}
+.lamp[data-st='ok'] {
+  --lit: #17b35c;
+}
+.lamp[data-st='busy'] {
+  --lit: #e0b12a;
+}
+.lamp[data-st='bad'] {
+  --lit: #ff4f12;
+}
+
+/* ---- the task ---- */
+main {
+  display: grid;
+  grid-template: 1fr auto / minmax(0, 1fr);
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 24px;
+}
+.task {
+  align-self: center;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 360px;
+  margin: 0 auto;
+  padding: 16px 0 40px;
+}
+h1 {
+  margin: 0 0 24px;
+  outline: none;
+  font: var(--df-type-page);
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+p {
+  margin: 0 0 16px;
+}
+#seconds {
+  font-variant-numeric: tabular-nums;
+}
+code,
+.said {
+  display: block;
+  padding: 12px 16px;
+  font: var(--df-type-code);
+  font-variant-ligatures: none;
+  overflow: auto;
+}
+code {
+  background: var(--df-surface-2);
+  white-space: nowrap;
+}
+/* What the server said, as it said it. */
+.said {
+  max-height: 200px;
+  border: 1px solid var(--df-danger);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+footer {
+  color: var(--df-text-2);
+  font: var(--df-type-small);
+  text-align: center;
+}
+
+form {
+  display: grid;
+  gap: 16px;
+}
+form h1 {
+  margin-bottom: 8px;
+}
+form .button {
+  margin-top: 8px;
+}
+.pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 16px;
+}
+.field {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-content: start;
+  gap: 4px 8px;
+  min-width: 0;
+  color: var(--df-text-2);
+  font: var(--df-type-small);
+}
+.hint {
+  text-align: right;
+}
+input {
+  grid-column: 1 / -1;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: var(--df-control);
+  margin: 0;
+  padding: 0 12px;
+  border: 1px solid var(--df-border-strong);
+  border-radius: 2px;
+  background: var(--df-field);
+  color: var(--df-text);
+  font: var(--df-type-field);
+}
+input:hover {
+  border-color: var(--df-text);
+}
+input:focus-visible {
+  outline: 2px solid var(--df-text);
+  outline-offset: -1px;
+}
+input[aria-invalid] {
+  border-color: var(--df-danger);
+  outline-color: var(--df-danger);
+}
+.wrong {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--df-danger);
+}
+.wrong:empty {
+  display: none;
+}
+
+.button,
+.show {
+  font: var(--df-type-label);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.button {
+  display: grid;
+  place-content: center;
+  box-sizing: border-box;
+  width: 100%;
+  height: var(--df-control);
+  margin-top: 24px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 2px;
+  background: var(--df-text);
+  color: var(--df-accent-contrast);
+  text-decoration: none;
+}
+.button:hover {
+  background: var(--df-accent-hover);
+}
+.button[aria-disabled] {
+  background: none;
+  border: 1px solid var(--df-border-strong);
+  color: var(--df-text-2);
+  cursor: default;
+}
+.show {
+  position: absolute;
+  top: 20px;
+  right: 12px;
+  height: var(--df-control);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--df-text);
+  text-decoration: underline 1px var(--df-border-strong);
+  text-underline-offset: 5px;
+}
+.show:hover {
+  text-decoration-color: currentColor;
+}
+.field:has(.show) input {
+  padding-right: 60px;
+}
+.button:focus-visible,
+.show:focus-visible,
+.said:focus-visible {
+  outline: 2px solid var(--df-text);
+  outline-offset: 2px;
+}
+
+/* ---- narrow: the black half is a bar with the logo ---- */
+@media (max-width: 959.98px) {
+  body {
+    grid-template: auto 1fr / 1fr;
+    background: var(--df-bg);
+  }
+  .panel {
+    position: static;
+    height: auto;
+    padding: 16px 24px;
+  }
+  .steps {
+    display: none;
+  }
+}
