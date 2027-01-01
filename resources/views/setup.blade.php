@@ -1,120 +1,91 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <title>DreamFactory&trade;</title>
-    <meta name="page-route" content="web/index" />
+@extends('layouts.setup', ['step' => 0, 'lamp' => $state === 'failed' ? 'bad' : ''])
 
-    <meta http-equiv="content-type" content="text/html; charset=utf-8" />
-    <meta name="viewport" content="width=device-width, user-scalable=yes, initial-scale=1.0">
-    <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="author" content="DreamFactory Software, Inc.">
-    <meta name="language" content="en" />
-    <link rel="shortcut icon" href="/img/favicon.png" />
+@php($state = isset($error) ? 'failed' : (empty($running) ? 'ready' : 'unknown'))
 
-    <!-- Fonts -->
-    <link rel="preconnect" href="https://fonts.gstatic.com">
-    <link href="https://fonts.googleapis.com/css2?family=Lato:wght@300;400;700;900&family=Open+Sans:wght@300;400;700&display=swap" rel="stylesheet">
+@section('title', ['ready' => 'Set up the database', 'failed' => 'The database was not set up', 'unknown' => 'The setup may still be running'][$state])
 
-    <!-- Bootstrap 3 CSS -->
-    <link rel="stylesheet"
-          href="//netdna.bootstrapcdn.com/bootstrap/3.2.0/css/bootstrap.min.css">
+@section('content')
+    {{-- Without JavaScript this form is the page; with it, the setup starts by itself. --}}
+    <form id="ready" method="POST" action="/setup_db" @if ($state !== 'ready') hidden @endif>
+        @csrf
+        <h1>Set up the database</h1>
+        <button type="submit" class="button">Set up database</button>
+    </form>
 
-    <!-- Font Awesome -->
-    <link rel="stylesheet"
-          href="//netdna.bootstrapcdn.com/font-awesome/4.2.0/css/font-awesome.min.css">
-
-    <!-- DSP UI Styles & Code -->
-    <link rel="stylesheet" href="/css/df-create-first-user.css">
-
-    <script src="//ajax.googleapis.com/ajax/libs/jquery/3.5.1/jquery.min.js"></script>
-
-    <!-- Add this meta tag right after other meta tags -->
-    <meta name="csrf-token" content="{{ csrf_token() }}">
-</head>
-<body>
-
-<div class="df-logo"><img src="/img/df-logo.png" height="40px" width="263" alt="DreamFactory"></div>
-
-<div id="page-content">
-    <div class="container-fluid container-inner">
-        <div id="error-container">
-            <div id="loadingFrame" class="box-wrapper">
-                <h3>Hello and Welcome to DreamFactory v{{$version}}!</h3>
-                <div id="loadingMsg" style="display: none;">
-                    You will be up and running in just few seconds.
-                    Please wait while we setup and configure your DreamFactory instance.
-                    <br>
-                    <br>
-                    <b>Please do not hit the back or refresh button while you wait here!</b>
-                    <br><hr>
-                </div>
-            </div>
-            <div id="errorFrame" class="alert center alert-danger" style="display: none">
-                <span style="font-size: 14pt;">Installation failed. Please run the migration and seeder manually.</span><hr>
-                <div id="errorMsg"></div>
-            </div>
-        </div>
+    <div id="running" hidden>
+        <h1>Setting up the database</h1>
+        <p><span id="seconds" aria-hidden="true">0 seconds</span>. Keep this page open.</p>
+        <p class="unseen" role="status" id="spoken"></p>
     </div>
-</div>
-</div>
 
-<div id="footer">
-    <div class="container-fluid">
-        <span class="pull-left dsp-footer-copyright">
-            <p class="footer-text">&copy; <a target="_blank" href="https://www.dreamfactory.com">DreamFactory Software, Inc.</a> 2015-<?php echo date(
-                        'Y'
-                ); ?>. All Rights Reserved.
-            </p>
-        </span> <span class="pull-right dsp-footer-version"><p class="footer-text">
-                <a href="https://github.com/dreamfactorysoftware/dreamfactory/"
-                   target="_blank">v{{$version}}</a>
-            </p></span>
+    <div id="failed" @if ($state !== 'failed') hidden @endif>
+        <h1 tabindex="-1">The database was not set up</h1>
+        <p class="said" id="message" tabindex="0">{{ $error ?? '' }}</p>
+        <p>To set it up by hand, run this in the DreamFactory folder on the server:</p>
+        <p><code>php artisan migrate --seed --force</code></p>
+        <a class="button" href="/">Try again</a>
     </div>
-</div>
 
+    <div id="unknown" @if ($state !== 'unknown') hidden @endif>
+        <h1 tabindex="-1">The setup may still be running</h1>
+        <p>Wait a minute, then try again.</p>
+        <a class="button" href="/">Try again</a>
+    </div>
+@endsection
 
+@section('script')
+    @if ($state === 'ready')
+        <script>
+            (function () {
+                var el = function (id) { return document.getElementById(id); };
+                var form = el('ready');
+                var lamp = document.querySelector('[aria-current] .lamp');
+                var start = Date.now();
+                var clock;
+                var spoken = 0;
 
-
-<!-- Scripts -->
-<script src="//netdna.bootstrapcdn.com/bootstrap/3.2.0/js/bootstrap.min.js"></script>
-<script>
-    $.ajaxSetup({
-        headers: {
-            'X-CSRF-TOKEN': $('meta[name="csrf-token"]').attr('content')
-        }
-    });
-
-    setTimeout(function(){
-        $.ajax({
-            url: '/setup_db',
-            async: true,
-            type: 'POST',
-            dataType: 'json',
-            contentType: 'application/json',
-            cache: false,
-            processData: false,
-            data: JSON.stringify({}),  // Add empty data object
-            beforeSend: function (xhr) {
-                $('#loadingMsg').slideDown();
-            },
-            success: function (json) {
-                if(json.success){
-                    location.href=json.redirect_path;
-                } else {
-                    $('#loadingFrame').slideUp();
-                    $('#errorMsg').html(json.message);
-                    $('#errorFrame').slideDown();
-                    console.log(json)
+                function show(id, light) {
+                    ['ready', 'running', 'failed', 'unknown'].forEach(function (one) { el(one).hidden = one !== id; });
+                    lamp.dataset.st = light;
+                    var title = el(id).querySelector('h1');
+                    document.title = title.textContent + ' - DreamFactory';
+                    return title;
                 }
-            },
-            error: function (err) {
-                $('#loadingFrame').slideUp();
-                $('#errorMsg').html(err.responseText);
-                $('#errorFrame').slideDown();
-                console.log(err)
-            }
-        });
-    }, 2000);
-</script>
-</body>
-</html>
+
+                function end(id, light) {
+                    clearInterval(clock);
+                    show(id, light).focus();
+                }
+
+                show('running', 'busy');
+                clock = setInterval(function () {
+                    var seconds = Math.round((Date.now() - start) / 1000);
+                    el('seconds').textContent = seconds + (seconds === 1 ? ' second' : ' seconds');
+                    // Read out now and then, not every second.
+                    if (seconds >= spoken + 30) {
+                        spoken = seconds;
+                        el('spoken').textContent = 'Still setting up the database, ' + seconds + ' seconds';
+                    }
+                }, 1000);
+
+                fetch(form.action, {
+                    method: 'POST',
+                    body: new FormData(form),
+                    headers: {'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json'}
+                }).then(function (response) {
+                    return response.json();
+                }).then(function (answer) {
+                    if (answer.success) {
+                        location.replace(answer.redirect_path);
+                        return;
+                    }
+                    el('message').textContent = answer.message;
+                    end('failed', 'bad');
+                }).catch(function () {
+                    // No answer, or one that is not ours: a proxy that stopped waiting, for example.
+                    end('unknown', '');
+                });
+            })();
+        </script>
+    @endif
+@endsection

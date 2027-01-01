@@ -3,6 +3,9 @@ All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
+- The setup pages (database, first administrator) and the error pages have the look of the admin interface, in light and dark, and load everything from the server itself.
+- First administrator: messages stand at their fields, what was typed stays, and the display name can be left out.
+- A database setup that stopped halfway is offered again, and the page says so while one is still running.
 
 ## [7.8.0] - 2026-11-18
 - DreamFactory 7.8.0. See the [release notes](https://github.com/dreamfactorysoftware/dreamfactory/releases/tag/7.8.0).
